@@ -5,6 +5,8 @@ import android.content.*;
 import android.content.pm.*;
 import android.graphics.drawable.*;
 import android.net.Uri;
+import android.os.Environment;
+import android.os.StatFs;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.*;
@@ -16,8 +18,10 @@ public class MainActivity extends Activity {
 
     private final List<Item> items = new ArrayList<>();
     private SharedPreferences prefs;
-    private GridView grid;
-    private BaseAdapter adapter;
+    private LinearLayout rows;
+    private TextView info;
+    private String focused = "";
+    private View restore, first;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -33,57 +37,26 @@ public class MainActivity extends Activity {
         TextClock clock = new TextClock(this);
         clock.setTextSize(32);
         clock.setTextColor(-1);
-        top.addView(clock, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(clock);
+        info = text("", 14);
+        info.setPadding(dp(20), 0, 0, 0);
+        top.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(button("Wi-Fi", v -> start(new Intent(Settings.ACTION_WIFI_SETTINGS))));
         top.addView(button("Скрытые", v -> showHidden()));
         top.addView(button("Настройки", v -> start(new Intent(Settings.ACTION_SETTINGS))));
         root.addView(top);
 
-        grid = new GridView(this);
-        grid.setNumColumns(5);
-        grid.setHorizontalSpacing(dp(12));
-        grid.setVerticalSpacing(dp(12));
-        grid.setPadding(0, dp(20), 0, 0);
-        GradientDrawable focus = new GradientDrawable();
-        focus.setStroke(dp(3), -1);
-        focus.setCornerRadius(dp(8));
-        grid.setSelector(focus);
-        grid.setDrawSelectorOnTop(true);
-        adapter = new BaseAdapter() {
-            public int getCount() { return items.size(); }
-            public Object getItem(int i) { return items.get(i); }
-            public long getItemId(int i) { return i; }
-            public View getView(int i, View old, ViewGroup parent) {
-                LinearLayout cell = (LinearLayout) old;
-                if (cell == null) {
-                    cell = new LinearLayout(MainActivity.this);
-                    cell.setOrientation(LinearLayout.VERTICAL);
-                    cell.setPadding(dp(6), dp(6), dp(6), dp(6));
-                    cell.addView(new ImageView(MainActivity.this), -1, dp(84));
-                    TextView t = new TextView(MainActivity.this);
-                    t.setGravity(Gravity.CENTER);
-                    t.setSingleLine();
-                    t.setTextColor(-1);
-                    cell.addView(t, -1, -2);
-                }
-                Item it = items.get(i);
-                ((ImageView) cell.getChildAt(0)).setImageDrawable(it.art);
-                ((TextView) cell.getChildAt(1)).setText((isFav(it.pkg) ? "★ " : "") + it.name);
-                return cell;
-            }
-        };
-        grid.setAdapter(adapter);
-        grid.setOnItemClickListener((p, v, i, id) ->
-            start(new Intent(Intent.ACTION_MAIN).setComponent(items.get(i).cn)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
-        grid.setOnItemLongClickListener((p, v, i, id) -> { menu(items.get(i)); return true; });
-        root.addView(grid, -1, -1);
+        rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(rows);
+        root.addView(scroll, -1, -1);
         setContentView(root);
     }
 
     @Override protected void onResume() {
         super.onResume();
         load();
-        grid.requestFocus();
     }
 
     @Override public void onBackPressed() { }
@@ -113,7 +86,89 @@ public class MainActivity extends Activity {
             if (isFav(a.pkg) != isFav(c.pkg)) return isFav(a.pkg) ? -1 : 1;
             return a.name.compareToIgnoreCase(c.name);
         });
-        adapter.notifyDataSetChanged();
+        draw();
+    }
+
+    private void draw() {
+        rows.removeAllViews();
+        restore = null;
+        first = null;
+        StatFs fs = new StatFs(Environment.getDataDirectory().getPath());
+        String date = new java.text.SimpleDateFormat("EEEE, d MMMM", new Locale("ru")).format(new Date());
+        info.setText(date + "\nСвободно: " + android.text.format.Formatter.formatShortFileSize(this, fs.getAvailableBytes()));
+
+        List<Item> fav = new ArrayList<>(), recent = new ArrayList<>();
+        for (Item it : items) if (isFav(it.pkg)) fav.add(it);
+        for (String pkg : prefs.getString("recent", "").split(","))
+            for (Item it : items) if (it.pkg.equals(pkg)) recent.add(it);
+        row("Избранное", fav);
+        row("Недавние", recent);
+        row("Все приложения", items);
+        View target = restore != null ? restore : first;
+        if (target != null) target.post(target::requestFocus);
+    }
+
+    private void row(String title, List<Item> list) {
+        if (list.isEmpty()) return;
+        TextView head = text(title, 18);
+        head.setPadding(dp(8), dp(18), 0, 0);
+        rows.addView(head);
+        LinearLayout line = new LinearLayout(this);
+        line.setPadding(dp(8), dp(10), dp(8), dp(10));
+        line.setClipToPadding(false);
+        line.setClipChildren(false);
+        for (Item it : list) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(8), dp(8), dp(8), dp(6));
+            card.setFocusable(true);
+            card.setClickable(true);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xFF1E2230);
+            bg.setCornerRadius(dp(10));
+            card.setBackground(bg);
+            ImageView art = new ImageView(this);
+            art.setImageDrawable(it.art);
+            card.addView(art, -1, dp(80));
+            TextView name = text(it.name, 13);
+            name.setGravity(Gravity.CENTER);
+            name.setSingleLine();
+            card.addView(name, -1, -2);
+            String key = title + "/" + it.pkg;
+            card.setOnFocusChangeListener((v, has) -> {
+                if (has) focused = key;
+                bg.setStroke(has ? dp(3) : 0, -1);
+                v.animate().scaleX(has ? 1.08f : 1f).scaleY(has ? 1.08f : 1f).setDuration(120);
+            });
+            card.setOnClickListener(v -> open(it));
+            card.setOnLongClickListener(v -> { menu(it); return true; });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(160), -2);
+            lp.rightMargin = dp(14);
+            line.addView(card, lp);
+            if (first == null) first = card;
+            if (key.equals(focused)) restore = card;
+        }
+        HorizontalScrollView h = new HorizontalScrollView(this);
+        h.setHorizontalScrollBarEnabled(false);
+        h.setClipChildren(false);
+        h.addView(line);
+        rows.addView(h);
+    }
+
+    private void open(Item it) {
+        List<String> r = new ArrayList<>(Arrays.asList(prefs.getString("recent", "").split(",")));
+        r.remove(it.pkg);
+        r.add(0, it.pkg);
+        prefs.edit().putString("recent", android.text.TextUtils.join(",", r.subList(0, Math.min(r.size(), 6)))).apply();
+        start(new Intent(Intent.ACTION_MAIN).setComponent(it.cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    private TextView text(String s, int size) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(-1);
+        return t;
     }
 
     private void menu(Item it) {
