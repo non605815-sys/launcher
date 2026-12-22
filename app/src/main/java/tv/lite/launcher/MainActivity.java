@@ -12,14 +12,19 @@ import android.provider.Settings;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
+import java.io.InputStream;
+import java.net.*;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
-    static class Item { String pkg, name; ComponentName cn; Drawable art; }
+    static class Item { String pkg, name; ComponentName cn; Drawable art; boolean banner; }
 
     private final List<Item> items = new ArrayList<>();
     private SharedPreferences prefs;
     private LinearLayout rows;
     private TextView info;
+    private Button weather;
+    private long weatherTime;
     private String focused = "";
     private View restore, first;
 
@@ -41,6 +46,8 @@ public class MainActivity extends Activity {
         info = text("", 14);
         info.setPadding(dp(20), 0, 0, 0);
         top.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+        weather = button("Погода: выбрать город", v -> askCity());
+        top.addView(weather);
         top.addView(button("Wi-Fi", v -> start(new Intent(Settings.ACTION_WIFI_SETTINGS))));
         top.addView(button("Скрытые", v -> showHidden()));
         top.addView(button("Настройки", v -> start(new Intent(Settings.ACTION_SETTINGS))));
@@ -57,6 +64,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         load();
+        if (System.currentTimeMillis() - weatherTime > 30 * 60 * 1000) updateWeather(null);
     }
 
     @Override public void onBackPressed() { }
@@ -76,7 +84,8 @@ public class MainActivity extends Activity {
                 it.name = r.loadLabel(pm).toString();
                 it.cn = new ComponentName(pkg, r.activityInfo.name);
                 it.art = r.activityInfo.loadBanner(pm);
-                if (it.art == null) it.art = r.loadIcon(pm);
+                it.banner = it.art != null;
+                if (!it.banner) it.art = r.loadIcon(pm);
                 found.put(pkg, it);
             }
         }
@@ -129,6 +138,13 @@ public class MainActivity extends Activity {
             card.setBackground(bg);
             ImageView art = new ImageView(this);
             art.setImageDrawable(it.art);
+            GradientDrawable tile = new GradientDrawable();
+            tile.setColor(0xFF2B3145);
+            tile.setCornerRadius(dp(12));
+            art.setBackground(tile);
+            art.setClipToOutline(true);
+            if (it.banner) art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            else art.setPadding(dp(14), dp(14), dp(14), dp(14));
             card.addView(art, -1, dp(80));
             TextView name = text(it.name, 13);
             name.setGravity(Gravity.CENTER);
@@ -200,12 +216,79 @@ public class MainActivity extends Activity {
         if (!s.remove(pkg)) s.add(pkg);
         prefs.edit().putStringSet(key, s).apply();
     }
-    private Button button(String text, View.OnClickListener l) {
+    private Button button(String label, View.OnClickListener l) {
         Button b = new Button(this);
-        b.setText(text);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(-1);
+        b.setStateListAnimator(null);
+        b.setPadding(dp(18), 0, dp(18), 0);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF242A3B);
+        bg.setCornerRadius(dp(22));
+        b.setBackground(bg);
+        b.setOnFocusChangeListener((v, has) -> {
+            bg.setColor(has ? -1 : 0xFF242A3B);
+            b.setTextColor(has ? 0xFF101218 : -1);
+        });
         b.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(44));
+        lp.leftMargin = dp(10);
+        b.setLayoutParams(lp);
         return b;
     }
+
+    private void askCity() {
+        EditText input = new EditText(this);
+        input.setSingleLine();
+        input.setText(prefs.getString("city", ""));
+        new AlertDialog.Builder(this).setTitle("Ваш город").setView(input)
+            .setPositiveButton("OK", (d, w) -> {
+                String city = input.getText().toString().trim();
+                if (!city.isEmpty()) updateWeather(city);
+            }).show();
+    }
+
+    // newCity == null: обновить погоду для сохранённого города
+    private void updateWeather(String newCity) {
+        if (newCity == null && !prefs.contains("lat")) return;
+        weatherTime = System.currentTimeMillis();
+        new Thread(() -> {
+            try {
+                if (newCity != null) {
+                    JSONObject c = get("https://geocoding-api.open-meteo.com/v1/search?count=1&language=ru&name="
+                        + URLEncoder.encode(newCity, "UTF-8")).getJSONArray("results").getJSONObject(0);
+                    prefs.edit().putString("city", c.getString("name"))
+                        .putString("lat", String.valueOf(c.getDouble("latitude")))
+                        .putString("lon", String.valueOf(c.getDouble("longitude"))).apply();
+                }
+                JSONObject now = get("https://api.open-meteo.com/v1/forecast?current=temperature_2m,weather_code&latitude="
+                    + prefs.getString("lat", "") + "&longitude=" + prefs.getString("lon", "")).getJSONObject("current");
+                int code = now.getInt("weather_code");
+                String sky = code == 0 ? "ясно" : code <= 3 ? "облачно" : code <= 48 ? "туман"
+                    : code <= 67 ? "дождь" : code <= 77 ? "снег" : code <= 82 ? "ливень"
+                    : code <= 86 ? "снегопад" : "гроза";
+                String label = prefs.getString("city", "") + ": "
+                    + Math.round(now.getDouble("temperature_2m")) + "°, " + sky;
+                runOnUiThread(() -> weather.setText(label));
+            } catch (Exception e) {
+                weatherTime = 0;
+                runOnUiThread(() -> toast("Не удалось получить погоду"));
+            }
+        }).start();
+    }
+
+    private JSONObject get(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(8000);
+        try (InputStream in = c.getInputStream(); Scanner sc = new Scanner(in, "UTF-8")) {
+            return new JSONObject(sc.useDelimiter("\\A").next());
+        } finally {
+            c.disconnect();
+        }
+    }
+
     private void start(Intent i) {
         try { startActivity(i); } catch (Exception e) { toast("Не удалось открыть"); }
     }
