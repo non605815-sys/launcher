@@ -12,7 +12,9 @@ import android.provider.Settings;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
-import java.io.InputStream;
+import java.io.*;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import java.net.*;
 import org.json.JSONObject;
 
@@ -25,6 +27,7 @@ public class MainActivity extends Activity {
     private TextView info;
     private Button weather;
     private long weatherTime;
+    private ImageView wall;
     private String focused = "";
     private View restore, first;
 
@@ -34,7 +37,6 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xFF101218);
         root.setPadding(dp(40), dp(24), dp(40), dp(16));
 
         LinearLayout top = new LinearLayout(this);
@@ -48,6 +50,7 @@ public class MainActivity extends Activity {
         top.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
         weather = button("Погода: выбрать город", v -> askCity());
         top.addView(weather);
+        top.addView(button("Обои", v -> chooseWall()));
         top.addView(button("Wi-Fi", v -> start(new Intent(Settings.ACTION_WIFI_SETTINGS))));
         top.addView(button("Скрытые", v -> showHidden()));
         top.addView(button("Настройки", v -> start(new Intent(Settings.ACTION_SETTINGS))));
@@ -58,7 +61,13 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(rows);
         root.addView(scroll, -1, -1);
-        setContentView(root);
+        wall = new ImageView(this);
+        wall.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        FrameLayout screen = new FrameLayout(this);
+        screen.addView(wall, -1, -1);
+        screen.addView(root, -1, -1);
+        setContentView(screen);
+        showWall();
     }
 
     @Override protected void onResume() {
@@ -129,7 +138,7 @@ public class MainActivity extends Activity {
         for (Item it : list) {
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(8), dp(8), dp(8), dp(6));
+            card.setPadding(dp(3), dp(3), dp(3), dp(4));
             card.setFocusable(true);
             card.setClickable(true);
             GradientDrawable bg = new GradientDrawable();
@@ -140,12 +149,11 @@ public class MainActivity extends Activity {
             art.setImageDrawable(it.art);
             GradientDrawable tile = new GradientDrawable();
             tile.setColor(0xFF2B3145);
-            tile.setCornerRadius(dp(12));
+            tile.setCornerRadius(dp(8));
             art.setBackground(tile);
             art.setClipToOutline(true);
-            if (it.banner) art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            else art.setPadding(dp(14), dp(14), dp(14), dp(14));
-            card.addView(art, -1, dp(80));
+            art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            card.addView(art, -1, dp(90));
             TextView name = text(it.name, 13);
             name.setGravity(Gravity.CENTER);
             name.setSingleLine();
@@ -236,6 +244,71 @@ public class MainActivity extends Activity {
         lp.leftMargin = dp(10);
         b.setLayoutParams(lp);
         return b;
+    }
+
+    private static final String[] WALLS = { "Тёмные", "Океан", "Закат", "Лес" };
+    private static final int[][] COLORS = {
+        { 0xFF101218, 0xFF101218 }, { 0xFF0F2027, 0xFF2C5364 },
+        { 0xFF2D1B4E, 0xFF8A3B4A }, { 0xFF0B1F17, 0xFF2F5D46 } };
+
+    private void chooseWall() {
+        String[] list = Arrays.copyOf(WALLS, WALLS.length + 1);
+        list[WALLS.length] = "Своё фото…";
+        new AlertDialog.Builder(this).setTitle("Обои").setItems(list, (d, w) -> {
+            if (w < WALLS.length) {
+                prefs.edit().putInt("wall", w).apply();
+                showWall();
+            } else {
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 1);
+                } catch (Exception e) {
+                    toast("Установите файловый менеджер, например X-plore");
+                }
+            }
+        }).show();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request != 1 || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        new Thread(() -> {
+            File tmp = new File(getFilesDir(), "wall.tmp");
+            try {
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     OutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[65536];
+                    for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                }
+                if (decode(tmp) == null || !tmp.renameTo(new File(getFilesDir(), "wall"))) throw new IOException();
+                runOnUiThread(() -> { prefs.edit().putInt("wall", -1).apply(); showWall(); });
+            } catch (Exception e) {
+                tmp.delete();
+                runOnUiThread(() -> toast("Не удалось открыть фото"));
+            }
+        }).start();
+    }
+
+    // уменьшаем большие фото, чтобы не тратить память
+    private Bitmap decode(File f) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(f.getPath(), o);
+        o.inSampleSize = 1;
+        while (o.outWidth / o.inSampleSize > 1920 || o.outHeight / o.inSampleSize > 1920) o.inSampleSize *= 2;
+        o.inJustDecodeBounds = false;
+        return BitmapFactory.decodeFile(f.getPath(), o);
+    }
+
+    private void showWall() {
+        int w = prefs.getInt("wall", 0);
+        Bitmap photo = w < 0 ? decode(new File(getFilesDir(), "wall")) : null;
+        if (photo != null) {
+            wall.setImageBitmap(photo);
+            wall.setColorFilter(0x66000000, android.graphics.PorterDuff.Mode.SRC_ATOP);
+        } else {
+            wall.clearColorFilter();
+            wall.setImageDrawable(new GradientDrawable(GradientDrawable.Orientation.TL_BR, COLORS[Math.max(w, 0)]));
+        }
     }
 
     private void askCity() {
