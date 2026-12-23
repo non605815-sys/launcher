@@ -41,19 +41,20 @@ public class MainActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        TextClock clock = new TextClock(this);
-        clock.setTextSize(32);
-        clock.setTextColor(-1);
-        top.addView(clock);
-        info = text("", 14);
-        info.setPadding(dp(20), 0, 0, 0);
-        top.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
-        weather = button("Погода: выбрать город", v -> askCity());
-        top.addView(weather);
+        top.addView(button("⚙ Настройки", v -> start(new Intent(Settings.ACTION_SETTINGS))));
         top.addView(button("Обои", v -> chooseWall()));
-        top.addView(button("Wi-Fi", v -> start(new Intent(Settings.ACTION_WIFI_SETTINGS))));
         top.addView(button("Скрытые", v -> showHidden()));
-        top.addView(button("Настройки", v -> start(new Intent(Settings.ACTION_SETTINGS))));
+        info = text("", 14);
+        info.setGravity(Gravity.END);
+        info.setPadding(0, 0, dp(16), 0);
+        top.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+        weather = button("Погода", v -> askCity());
+        top.addView(weather);
+        TextClock clock = new TextClock(this);
+        clock.setTextSize(30);
+        clock.setTextColor(-1);
+        clock.setPadding(dp(18), 0, 0, 0);
+        top.addView(clock);
         root.addView(top);
 
         rows = new LinearLayout(this);
@@ -115,13 +116,15 @@ public class MainActivity extends Activity {
         String date = new java.text.SimpleDateFormat("EEEE, d MMMM", new Locale("ru")).format(new Date());
         info.setText(date + "\nСвободно: " + android.text.format.Formatter.formatShortFileSize(this, fs.getAvailableBytes()));
 
-        List<Item> fav = new ArrayList<>(), recent = new ArrayList<>();
-        for (Item it : items) if (isFav(it.pkg)) fav.add(it);
-        for (String pkg : prefs.getString("recent", "").split(","))
-            for (Item it : items) if (it.pkg.equals(pkg)) recent.add(it);
+        List<Item> fav = new ArrayList<>(), apps = new ArrayList<>(), games = new ArrayList<>();
+        for (Item it : items) {
+            if (isFav(it.pkg)) fav.add(it);
+            else if (isGame(it.pkg)) games.add(it);
+            else apps.add(it);
+        }
         row("Избранное", fav);
-        row("Недавние", recent);
-        row("Все приложения", items);
+        row("Приложения", apps);
+        row("Игры", games);
         View target = restore != null ? restore : first;
         if (target != null) target.post(target::requestFocus);
     }
@@ -142,7 +145,7 @@ public class MainActivity extends Activity {
             card.setFocusable(true);
             card.setClickable(true);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(0xFF1E2230);
+            bg.setColor(0x00000000);
             bg.setCornerRadius(dp(10));
             card.setBackground(bg);
             ImageView art = new ImageView(this);
@@ -152,15 +155,18 @@ public class MainActivity extends Activity {
             tile.setCornerRadius(dp(8));
             art.setBackground(tile);
             art.setClipToOutline(true);
-            art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            if (it.banner) art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            else art.setPadding(dp(14), dp(14), dp(14), dp(14));
             card.addView(art, -1, dp(90));
             TextView name = text(it.name, 13);
             name.setGravity(Gravity.CENTER);
             name.setSingleLine();
             card.addView(name, -1, -2);
+            name.setVisibility(View.INVISIBLE);
             String key = title + "/" + it.pkg;
             card.setOnFocusChangeListener((v, has) -> {
                 if (has) focused = key;
+                name.setVisibility(has ? View.VISIBLE : View.INVISIBLE);
                 bg.setStroke(has ? dp(3) : 0, -1);
                 v.animate().scaleX(has ? 1.08f : 1f).scaleY(has ? 1.08f : 1f).setDuration(120);
             });
@@ -179,11 +185,17 @@ public class MainActivity extends Activity {
         rows.addView(h);
     }
 
+    private boolean isGame(String pkg) {
+        try {
+            android.content.pm.ApplicationInfo a = getPackageManager().getApplicationInfo(pkg, 0);
+            return (a.flags & android.content.pm.ApplicationInfo.FLAG_IS_GAME) != 0
+                || (android.os.Build.VERSION.SDK_INT >= 26 && a.category == android.content.pm.ApplicationInfo.CATEGORY_GAME);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void open(Item it) {
-        List<String> r = new ArrayList<>(Arrays.asList(prefs.getString("recent", "").split(",")));
-        r.remove(it.pkg);
-        r.add(0, it.pkg);
-        prefs.edit().putString("recent", android.text.TextUtils.join(",", r.subList(0, Math.min(r.size(), 6)))).apply();
         start(new Intent(Intent.ACTION_MAIN).setComponent(it.cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
@@ -368,3 +380,4 @@ public class MainActivity extends Activity {
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 }
+
