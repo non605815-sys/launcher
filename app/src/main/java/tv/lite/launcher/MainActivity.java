@@ -41,14 +41,15 @@ public class MainActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.addView(button("⚙ Настройки", v -> start(new Intent(Settings.ACTION_SETTINGS))));
-        top.addView(button("Обои", v -> chooseWall()));
-        top.addView(button("Скрытые", v -> showHidden()));
+        Button gear = button("⚙", v -> start(new Intent(Settings.ACTION_SETTINGS)));
+        gear.setOnLongClickListener(v -> { showHidden(); return true; });
+        top.addView(gear);
+        top.addView(button("🖼", v -> chooseWall()));
         info = text("", 14);
         info.setGravity(Gravity.END);
         info.setPadding(0, 0, dp(16), 0);
         top.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
-        weather = button("Погода", v -> askCity());
+        weather = button("🌤", v -> askCity());
         top.addView(weather);
         TextClock clock = new TextClock(this);
         clock.setTextSize(30);
@@ -59,6 +60,7 @@ public class MainActivity extends Activity {
 
         rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setClipChildren(false);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(rows);
         root.addView(scroll, -1, -1);
@@ -116,15 +118,13 @@ public class MainActivity extends Activity {
         String date = new java.text.SimpleDateFormat("EEEE, d MMMM", new Locale("ru")).format(new Date());
         info.setText(date + "\nСвободно: " + android.text.format.Formatter.formatShortFileSize(this, fs.getAvailableBytes()));
 
-        List<Item> fav = new ArrayList<>(), apps = new ArrayList<>(), games = new ArrayList<>();
+        List<Item> fav = new ArrayList<>(), apps = new ArrayList<>();
         for (Item it : items) {
             if (isFav(it.pkg)) fav.add(it);
-            else if (isGame(it.pkg)) games.add(it);
             else apps.add(it);
         }
         row("Избранное", fav);
         row("Приложения", apps);
-        row("Игры", games);
         View target = restore != null ? restore : first;
         if (target != null) target.post(target::requestFocus);
     }
@@ -134,11 +134,18 @@ public class MainActivity extends Activity {
         TextView head = text(title, 18);
         head.setPadding(dp(8), dp(18), 0, 0);
         rows.addView(head);
-        LinearLayout line = new LinearLayout(this);
-        line.setPadding(dp(8), dp(10), dp(8), dp(10));
-        line.setClipToPadding(false);
-        line.setClipChildren(false);
+        float width = getResources().getDisplayMetrics().widthPixels / getResources().getDisplayMetrics().density;
+        int columns = Math.max(1, (int) ((width - 96) / 174));
+        LinearLayout line = null;
+        int index = 0;
         for (Item it : list) {
+            if (index++ % columns == 0) {
+                line = new LinearLayout(this);
+                line.setPadding(dp(8), dp(10), dp(8), dp(4));
+                line.setClipToPadding(false);
+                line.setClipChildren(false);
+                rows.addView(line);
+            }
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(dp(3), dp(3), dp(3), dp(4));
@@ -178,21 +185,6 @@ public class MainActivity extends Activity {
             if (first == null) first = card;
             if (key.equals(focused)) restore = card;
         }
-        HorizontalScrollView h = new HorizontalScrollView(this);
-        h.setHorizontalScrollBarEnabled(false);
-        h.setClipChildren(false);
-        h.addView(line);
-        rows.addView(h);
-    }
-
-    private boolean isGame(String pkg) {
-        try {
-            android.content.pm.ApplicationInfo a = getPackageManager().getApplicationInfo(pkg, 0);
-            return (a.flags & android.content.pm.ApplicationInfo.FLAG_IS_GAME) != 0
-                || (android.os.Build.VERSION.SDK_INT >= 26 && a.category == android.content.pm.ApplicationInfo.CATEGORY_GAME);
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     private void open(Item it) {
@@ -223,8 +215,17 @@ public class MainActivity extends Activity {
     private void showHidden() {
         String[] list = set("hidden").toArray(new String[0]);
         if (list.length == 0) { toast("Скрытых приложений нет"); return; }
+        String[] names = new String[list.length];
+        PackageManager pm = getPackageManager();
+        for (int i = 0; i < list.length; i++) {
+            try {
+                names[i] = pm.getApplicationInfo(list[i], 0).loadLabel(pm).toString();
+            } catch (PackageManager.NameNotFoundException e) {
+                names[i] = list[i];
+            }
+        }
         new AlertDialog.Builder(this).setTitle("Вернуть на экран")
-            .setItems(list, (d, w) -> { toggle("hidden", list[w]); load(); }).show();
+            .setItems(names, (d, w) -> { toggle("hidden", list[w]); load(); }).show();
     }
 
     private Set<String> set(String key) {
@@ -240,6 +241,9 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
+        b.setTextSize(18);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
         b.setTextColor(-1);
         b.setStateListAnimator(null);
         b.setPadding(dp(18), 0, dp(18), 0);
@@ -350,11 +354,10 @@ public class MainActivity extends Activity {
                 JSONObject now = get("https://api.open-meteo.com/v1/forecast?current=temperature_2m,weather_code&latitude="
                     + prefs.getString("lat", "") + "&longitude=" + prefs.getString("lon", "")).getJSONObject("current");
                 int code = now.getInt("weather_code");
-                String sky = code == 0 ? "ясно" : code <= 3 ? "облачно" : code <= 48 ? "туман"
-                    : code <= 67 ? "дождь" : code <= 77 ? "снег" : code <= 82 ? "ливень"
-                    : code <= 86 ? "снегопад" : "гроза";
-                String label = prefs.getString("city", "") + ": "
-                    + Math.round(now.getDouble("temperature_2m")) + "°, " + sky;
+                String sky = code == 0 ? "☀" : code <= 3 ? "⛅" : code <= 48 ? "🌫"
+                    : code <= 67 ? "🌧" : code <= 77 ? "❄" : code <= 82 ? "🌧"
+                    : code <= 86 ? "❄" : "⛈";
+                String label = sky + " " + Math.round(now.getDouble("temperature_2m")) + "°";
                 runOnUiThread(() -> weather.setText(label));
             } catch (Exception e) {
                 weatherTime = 0;
@@ -380,4 +383,3 @@ public class MainActivity extends Activity {
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 }
-
